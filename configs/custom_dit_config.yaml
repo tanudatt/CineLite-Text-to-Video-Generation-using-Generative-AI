@@ -1,0 +1,235 @@
+# =============================================================================
+# Model 4: Custom DiT Text-to-Video Configuration
+# =============================================================================
+# A fully from-scratch text-to-video generation system using Diffusion Transformer
+# Author: Sainikhil
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Model Architecture
+# -----------------------------------------------------------------------------
+model:
+  name: "Custom DiT Text-to-Video"
+  type: "diffusion_transformer"
+  description: "Fully custom implementation - VAE, Text Encoder, and DiT all trained from scratch"
+
+  # Video VAE (3D Autoencoder)
+  vae:
+    input_channels: 3
+    latent_channels: 8
+    hidden_channels: 128
+    channel_mult: [1, 2, 4, 4]
+    num_res_blocks: 2
+    compression_ratio: 128  # 256x256 -> 32x32 spatial
+    parameters: "198M"
+
+  # Text Encoder
+  text_encoder:
+    type: "custom_transformer"
+    vocab_size: 5000
+    embed_dim: 256
+    max_length: 32
+    num_layers: 2
+    num_heads: 4
+
+  # Diffusion Transformer (DiT)
+  dit:
+    hidden_size: 384
+    num_layers: 12
+    num_heads: 6
+    mlp_ratio: 4.0
+    patch_size: 2
+    parameters: "~50M"
+    attention_type: "cross_attention"
+    conditioning: "adaln"  # Adaptive Layer Normalization
+
+# -----------------------------------------------------------------------------
+# Dataset Configuration
+# -----------------------------------------------------------------------------
+dataset:
+  name: "MSR-VTT"
+  source: "GCP bucket: base-model-generalized-dataset-full"
+  total_videos: 10000
+  total_captions: 200000
+
+  preprocessing:
+    target_resolution: [256, 256]
+    target_fps: 8
+    num_frames: 16
+    normalization: "[-1, 1]"
+
+  splits:
+    train: 0.70  # 7,000 videos -> 28,000 clips
+    val: 0.15    # 1,500 videos -> 6,000 clips
+    test: 0.15   # 1,500 videos -> 6,000 clips
+
+# -----------------------------------------------------------------------------
+# Latent Space
+# -----------------------------------------------------------------------------
+latent:
+  channels: 8
+  frames: 16
+  spatial_size: 32  # After 8x downsampling
+  total_patches: 4096  # 16 * 16 * 16 (frames * h * w / patch_size^2)
+
+# -----------------------------------------------------------------------------
+# Diffusion Configuration
+# -----------------------------------------------------------------------------
+diffusion:
+  num_train_timesteps: 1000
+  num_inference_steps: 100
+  beta_schedule: "cosine"
+  beta_start: null  # Cosine schedule doesn't use these
+  beta_end: null
+
+  # Classifier-Free Guidance
+  cfg:
+    enabled: true
+    dropout: 0.1
+    guidance_scale: 12.0  # For inference
+
+# -----------------------------------------------------------------------------
+# Training Configuration
+# -----------------------------------------------------------------------------
+training:
+  # Phase 1: VAE Training
+  phase1_vae:
+    hardware: "2x NVIDIA H200 SXM"
+    total_vram: "300 GB"
+    batch_size: 32
+    batch_size_per_gpu: 16
+    num_iterations: 4500
+    learning_rate: 1.0e-4
+    optimizer: "AdamW"
+    weight_decay: 0.01
+    warmup_steps: 100
+    mixed_precision: true
+    gradient_checkpointing: false
+
+    loss_weights:
+      reconstruction: 1.0
+      kl_divergence: 1.0e-6
+      perceptual_lpips: 0.1
+
+    estimated_time: "1 hour"
+    estimated_cost: "$7"
+
+  # Phase 2: DiT Training
+  phase2_dit:
+    hardware: "8x NVIDIA H200 SXM"
+    total_vram: "1128 GB"
+    batch_size: 32
+    batch_size_per_gpu: 4
+    num_iterations: 87500
+    num_epochs: 100
+    iters_per_epoch: 875
+    learning_rate: 1.0e-4
+    optimizer: "AdamW"
+    weight_decay: 0.01
+    warmup_steps: 1000
+    mixed_precision: true
+    gradient_checkpointing: false
+
+    loss_function: "mse"  # Noise prediction loss
+
+    estimated_time: "5 hours"
+    estimated_cost: "$120"
+
+# -----------------------------------------------------------------------------
+# Checkpointing
+# -----------------------------------------------------------------------------
+checkpointing:
+  vae:
+    save_interval: 750  # iterations
+    best_metric: "psnr"
+    output_path: "models/vae/checkpoints/"
+
+  dit:
+    save_interval: 8750  # Every 10 epochs
+    best_metric: "loss"
+    output_path: "models/dit_text/checkpoints/"
+
+  keep_last_n: 5
+
+# -----------------------------------------------------------------------------
+# Inference Configuration
+# -----------------------------------------------------------------------------
+inference:
+  num_steps: 100
+  guidance_scale: 12.0
+  sampler: "ddim"
+  output_resolution: [256, 256]
+  output_frames: 16
+  output_fps: 8
+
+# -----------------------------------------------------------------------------
+# Results & Metrics
+# -----------------------------------------------------------------------------
+results:
+  vae:
+    final_psnr: 23.91
+    final_ssim: 0.7524
+    final_loss: 0.0661
+    training_time: "59 minutes"
+
+  dit:
+    final_loss: 0.0523
+    epochs_completed: 90
+    training_time: "~5 hours"
+
+  hardware_utilization:
+    gpu_utilization: "~95%"
+    memory_utilization: "~85%"
+
+# -----------------------------------------------------------------------------
+# Alternative Approach: UNet3D with Pre-trained Encoders
+# -----------------------------------------------------------------------------
+alternative_approach:
+  name: "UNet3D + CLIP + SD-VAE"
+  description: "Hybrid approach using pre-trained encoders"
+
+  components:
+    vae: "Stable Diffusion VAE (sd-vae-ft-mse) - frozen"
+    text_encoder: "CLIP ViT-L/14 (768-dim) - frozen"
+    diffusion_model: "Custom UNet3D - trained from scratch"
+
+  unet3d:
+    base_channels: 64
+    channel_mult: [1, 2, 4, 8]
+    attention_levels: [1, 2, 3]
+    num_heads: 8
+    parameters: "~70M"
+
+  training:
+    hardware: "1-2x NVIDIA H200"
+    epochs: 15
+    batch_size: 2
+
+# -----------------------------------------------------------------------------
+# File Paths
+# -----------------------------------------------------------------------------
+paths:
+  data_dir: "data/msrvtt/preprocessed"
+  vae_checkpoint: "models/vae/checkpoints/vae_best.pt"
+  dit_checkpoint: "models/dit_text/checkpoints/dit_text_epoch_90.pt"
+  output_dir: "outputs/generated_videos"
+  logs_dir: "logs/"
+
+# -----------------------------------------------------------------------------
+# Environment
+# -----------------------------------------------------------------------------
+environment:
+  python_version: "3.10+"
+  pytorch_version: "2.0+"
+  cuda_version: "12.0+"
+  required_packages:
+    - torch
+    - torchvision
+    - numpy
+    - matplotlib
+    - tqdm
+    - einops
+    - lpips
+    - scikit-image
+    - tensorboard
+    - google-cloud-storage
